@@ -29,6 +29,10 @@ int su_remove_allow_uid(uid_t uid);
 int su_allow_uid_nums();
 int su_allow_uids(int is_user, uid_t *out_uids, int out_num);
 int su_allow_uid_profile(int is_user, uid_t uid, struct su_profile *profile);
+int su_set_ext_profile(const struct su_ext_profile *profile);
+int su_remove_ext_profile(uid_t uid);
+/* returns 0 and fills out when an ext profile exists for uid, -ENOENT otherwise */
+int su_get_ext_profile(uid_t uid, struct su_ext_profile *out);
 int su_reset_path(const char *path);
 const char *su_get_path();
 void sucompat_init(void);

@@ -233,6 +233,50 @@ static long call_grant_uid(struct su_profile *__user uprofile)
     return rc;
 }
 
+static long call_set_ext_profile(struct su_ext_profile *__user uprofile)
+{
+    struct su_ext_profile *profile = memdup_user(uprofile, sizeof(struct su_ext_profile));
+    if (!profile || IS_ERR(profile)) return PTR_ERR(profile);
+    int rc = su_set_ext_profile(profile);
+    kvfree(profile);
+    return rc;
+}
+
+static long call_revoke_ext_profile(uid_t uid)
+{
+    return su_remove_ext_profile(uid);
+}
+
+static long call_get_ext_profile(uid_t uid, struct su_ext_profile *__user uout)
+{
+    struct su_ext_profile p;
+    int rc = su_get_ext_profile(uid, &p);
+    if (rc) return rc;
+    rc = compat_copy_to_user(uout, &p, sizeof(p));
+    return rc > 0 ? 0 : rc;
+}
+
+static long call_apply_ext_profile(void)
+{
+    int rc = su_apply_ext_profile_current();
+    return rc == -ENOENT ? 0 : rc; /* no profile: nothing to restrict */
+}
+
+static long call_get_task_ext_profile(struct su_ext_profile *__user uout)
+{
+    struct task_ext *ext = kf_task_ext_ensure(current);
+    if (!ext || !task_ext_valid(ext) || !ext->su_orig_valid) return -ENOENT;
+    return call_get_ext_profile(ext->su_orig_uid, uout);
+}
+
+/* a caller that has an extended profile must not be able to lift it again */
+static int caller_is_restricted(void)
+{
+    struct su_ext_profile p;
+    uid_t uid = current_uid();
+    return uid && !su_get_ext_profile(uid, &p) && p.flags;
+}
+
 static long call_revoke_uid(uid_t uid)
 {
     return su_remove_allow_uid(uid);
@@ -340,6 +384,24 @@ static long supercall(int is_authed, long cmd, long arg1, long arg2, long arg3, 
     #endif
     }
 
+    if (!is_authed && caller_is_restricted()) {
+        /* an app with an extended profile only gets "su as itself" (enforced in
+         * commit_su) and read-only queries; it can't grant root to others,
+         * su other tasks, or touch kstorage, or the profile would be bypassable */
+        switch (cmd) {
+        case SUPERCALL_SU:
+        case SUPERCALL_SU_GET_PATH:
+        case SUPERCALL_SU_APPLY_EXT_PROFILE:
+        case SUPERCALL_SU_GET_TASK_EXT_PROFILE:
+#ifdef ANDROID
+        case SUPERCALL_SU_GET_SAFEMODE:
+#endif
+            break;
+        default:
+            return -EPERM;
+        }
+    }
+
     switch (cmd) {
     case SUPERCALL_SU:
         return call_su((struct su_profile * __user) arg1);
@@ -364,6 +426,19 @@ static long supercall(int is_authed, long cmd, long arg1, long arg2, long arg3, 
         return call_su_get_allow_sctx((char *__user)arg1, (int)arg2);
     case SUPERCALL_SU_SET_ALLOW_SCTX:
         return call_su_set_allow_sctx((char *__user)arg1);
+    case SUPERCALL_SU_SET_EXT_PROFILE:
+        if (!is_authed) return -EPERM;
+        return call_set_ext_profile((struct su_ext_profile * __user) arg1);
+    case SUPERCALL_SU_REVOKE_EXT_PROFILE:
+        if (!is_authed) return -EPERM;
+        return call_revoke_ext_profile((uid_t)arg1);
+    case SUPERCALL_SU_GET_EXT_PROFILE:
+        if (!is_authed) return -EPERM;
+        return call_get_ext_profile((uid_t)arg1, (struct su_ext_profile * __user) arg2);
+    case SUPERCALL_SU_APPLY_EXT_PROFILE:
+        return call_apply_ext_profile();
+    case SUPERCALL_SU_GET_TASK_EXT_PROFILE:
+        return call_get_task_ext_profile((struct su_ext_profile * __user) arg1);
 
     case SUPERCALL_KSTORAGE_READ:
         return call_kstorage_read((int)arg1, (long)arg2, (void *)arg3, (int)((long)arg4 >> 32), (long)arg4 << 32 >> 32);

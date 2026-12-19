@@ -22,6 +22,10 @@ int set_all_allow_sctx(const char *sctx);
 int commit_kernel_su();
 int commit_common_su(uid_t to_uid, const char *sctx);
 int commit_su(uid_t uid, const char *sctx);
+/// enforce_now == 0: leave full caps so the su helper (apd) can finish its setup,
+/// it must then call su_apply_ext_profile_current() before exec'ing the shell
+int commit_su_ex(uid_t uid, const char *sctx, int enforce_now);
+int su_apply_ext_profile_current(void);
 int task_su(pid_t pid, uid_t to_uid, const char *sctx);
 
 /**

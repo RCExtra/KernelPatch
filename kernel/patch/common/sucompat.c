@@ -54,6 +54,7 @@ const char sucompat_file[] = "/data/adb/ap/sucompat";
 static const char *current_su_path = 0;
 
 static int su_kstorage_gid = -1;
+static int su_ext_kstorage_gid = -1;
 static int exclude_kstorage_gid = -1;
 static void su_register_path_probe_hooks(void);
 static void su_unregister_path_probe_hooks(void);
@@ -151,6 +152,46 @@ int su_add_allow_uid(uid_t uid, uid_t to_uid, const char *scontext)
     return rc;
 }
 KP_EXPORT_SYMBOL(su_add_allow_uid);
+
+int su_set_ext_profile(const struct su_ext_profile *in)
+{
+    struct su_ext_profile p;
+    if (su_ext_kstorage_gid < 0) return -ENOSYS;
+    if (!in) return -EINVAL;
+    memcpy(&p, in, sizeof(p));
+    if (p.flags & ~SU_EXT_FLAG_MASK) return -EINVAL;
+    if (p.ngroups > SU_EXT_MAX_GROUPS) return -EINVAL;
+    p.scontext[sizeof(p.scontext) - 1] = '\0';
+    /* nothing to store: behave like a revoke */
+    if (!p.flags) return su_remove_ext_profile(p.uid);
+    return write_kstorage(su_ext_kstorage_gid, p.uid, &p, 0, sizeof(p), false);
+}
+KP_EXPORT_SYMBOL(su_set_ext_profile);
+
+int su_remove_ext_profile(uid_t uid)
+{
+    if (su_ext_kstorage_gid < 0) return -ENOSYS;
+    int rc = remove_kstorage(su_ext_kstorage_gid, uid);
+    /* removing something that was never set is not an error for callers */
+    return rc == -ENOENT ? 0 : rc;
+}
+KP_EXPORT_SYMBOL(su_remove_ext_profile);
+
+int su_get_ext_profile(uid_t uid, struct su_ext_profile *out)
+{
+    int rc = -ENOENT;
+    if (su_ext_kstorage_gid < 0) return -ENOSYS;
+
+    rcu_read_lock();
+    const struct kstorage *ks = get_kstorage(su_ext_kstorage_gid, uid);
+    if (IS_ERR_OR_NULL(ks) || ks->dlen != sizeof(struct su_ext_profile)) goto out;
+    memcpy(out, ks->data, sizeof(*out));
+    rc = out->uid == uid ? 0 : -ENOENT;
+out:
+    rcu_read_unlock();
+    return rc;
+}
+KP_EXPORT_SYMBOL(su_get_ext_profile);
 
 int su_remove_allow_uid(uid_t uid)
 {
@@ -301,7 +342,16 @@ static void handle_before_execve(char **__user u_filename_p, char **__user uargv
 
         uid_t to_uid = profile.to_uid;
         const char *sctx = profile.scontext;
+#ifdef ANDROID
+        /* apd needs its full caps to set up the shell; it applies the app's extended
+         * profile itself (SUPERCALL_SU_APPLY_EXT_PROFILE) right before exec'ing it */
+        struct file *apd_filp = filp_open(apd_path, O_RDONLY, 0);
+        int apd_present = apd_filp && !IS_ERR(apd_filp);
+        if (apd_present) filp_close(apd_filp, 0);
+        commit_su_ex(to_uid, sctx, !apd_present || to_uid != 0 /* fail closed */);
+#else
         commit_su(to_uid, sctx);
+#endif
 
 #ifdef ANDROID
         struct file *filp = filp_open(apd_path, O_RDONLY, 0);
@@ -547,6 +597,11 @@ int su_compat_init()
 
     exclude_kstorage_gid = try_alloc_kstroage_group();
     if (exclude_kstorage_gid != KSTORAGE_EXCLUDE_LIST_GROUP) return -ENOMEM;
+
+    su_ext_kstorage_gid = try_alloc_kstroage_group();
+    if (su_ext_kstorage_gid != KSTORAGE_SU_EXT_GROUP) {
+        su_ext_kstorage_gid = -1; /* feature off, base su keeps working */
+    }
 
 #ifdef ANDROID
     // default shell

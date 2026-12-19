@@ -11,6 +11,8 @@
 #include <uapi/scdefs.h>
 #include <linux/spinlock.h>
 #include <linux/capability.h>
+#include <linux/cred.h>
+#include <kputils.h>
 #include <linux/security.h>
 #include <asm/current.h>
 #include <linux/pid.h>
@@ -26,6 +28,7 @@
 #include <predata.h>
 #include <linux/slab.h>
 #include <avc_compat.h>
+#include <sucompat.h>
 
 extern void kp_debug_write(const char *fmt, ...);
 
@@ -127,13 +130,93 @@ out:
     return rc;
 }
 
+/*
+ * Remember who asked for root, so the extended profile (capabilities / gid)
+ * of that app can be applied later, once the su helper (apd) is done with its
+ * own setup. A task that is already root (orig uid 0) must not clobber an
+ * earlier record.
+ */
+static void record_su_origin(uid_t orig_uid)
+{
+    struct task_ext *ext = kf_task_ext_ensure(current);
+    if (!ext || !task_ext_valid(ext)) return;
+    if (ext->su_orig_valid && !orig_uid) return;
+    ext->su_orig_uid = orig_uid;
+    ext->su_orig_valid = 1;
+}
+
+static void cap_write(struct cred *cred, int offset, unsigned long long mask)
+{
+    /* kernel_cap_t is 8 bytes on every layout (u32[2] before 6.3, u64 after), little endian */
+    memcpy((void *)((uintptr_t)cred + offset), &mask, sizeof(mask));
+}
+
+static void apply_ext_to_cred(struct cred *cred, const struct su_ext_profile *p)
+{
+    if (p->flags & SU_EXT_FLAG_CAPS) {
+        unsigned long long full;
+        memcpy(&full, &full_cap, sizeof(full));
+        unsigned long long mask = p->caps & full;
+        cap_write(cred, cred_offset.cap_inheritable_offset, mask);
+        cap_write(cred, cred_offset.cap_permitted_offset, mask);
+        cap_write(cred, cred_offset.cap_effective_offset, mask);
+        cap_write(cred, cred_offset.cap_bset_offset, mask);
+        cap_write(cred, cred_offset.cap_ambient_offset, mask);
+    }
+    if (p->flags & SU_EXT_FLAG_GROUPS) {
+        /* supplementary groups: group_info is opaque here, apd sets them with setgroups() */
+        *(uid_t *)((uintptr_t)cred + cred_offset.gid_offset) = p->gid;
+        *(uid_t *)((uintptr_t)cred + cred_offset.egid_offset) = p->gid;
+        *(uid_t *)((uintptr_t)cred + cred_offset.fsgid_offset) = p->gid;
+        *(uid_t *)((uintptr_t)cred + cred_offset.sgid_offset) = p->gid;
+    }
+}
+
+static int apply_ext_current(const struct su_ext_profile *p)
+{
+    if (!(p->flags & (SU_EXT_FLAG_CAPS | SU_EXT_FLAG_GROUPS))) return 0;
+    struct cred *new = prepare_creds();
+    if (!new) return -ENOMEM;
+    apply_ext_to_cred(new, p);
+    return commit_creds(new);
+}
+
+int su_apply_ext_profile_current(void)
+{
+    struct su_ext_profile p;
+    struct task_ext *ext = kf_task_ext_ensure(current);
+    if (!ext || !task_ext_valid(ext) || !ext->su_orig_valid) return -ENOENT;
+    int rc = su_get_ext_profile(ext->su_orig_uid, &p);
+    if (rc) return rc;
+    return apply_ext_current(&p);
+}
+
+int commit_su_ex(uid_t to_uid, const char *sctx, int enforce_now)
+{
+    uid_t orig_uid = current_uid();
+    struct su_ext_profile ext_profile;
+    int has_ext = orig_uid && !su_get_ext_profile(orig_uid, &ext_profile);
+    int rc;
+
+    if (has_ext && (ext_profile.flags & SU_EXT_FLAG_SCTX) && ext_profile.scontext[0]) {
+        /* per-app SELinux context: must take the common path, the
+         * all-allow shortcut below ignores sctx entirely */
+        rc = commit_common_su(to_uid, ext_profile.scontext);
+    } else if (all_allow_sid != SECSID_NULL && !to_uid) {
+        rc = commit_kernel_su();
+    } else {
+        rc = commit_common_su(to_uid, sctx);
+    }
+    if (rc) return rc;
+
+    record_su_origin(orig_uid);
+    if (has_ext && enforce_now) rc = apply_ext_current(&ext_profile);
+    return rc;
+}
+
 int commit_su(uid_t to_uid, const char *sctx)
 {
-    if (all_allow_sid != SECSID_NULL && !to_uid) {
-        return commit_kernel_su();
-    } else {
-        return commit_common_su(to_uid, sctx);
-    }
+    return commit_su_ex(to_uid, sctx, 1);
 }
 
 // todo: rcu

@@ -74,7 +74,7 @@ struct kernel_storage
 
 #define KSTORAGE_SU_LIST_GROUP 0
 #define KSTORAGE_EXCLUDE_LIST_GROUP 1
-#define KSTORAGE_UNUSED_GROUP_2 2
+#define KSTORAGE_SU_EXT_GROUP 2
 #define KSTORAGE_UNUSED_GROUP_3 3
 
 #define SUPERCALL_BOOTLOG 0x10fd
@@ -88,6 +88,30 @@ struct su_profile
 {
     uid_t uid;
     uid_t to_uid;
+    char scontext[SUPERCALL_SCONTEXT_LEN];
+};
+
+/*
+ * Extended per-app root profile (opt-in, stored separately from su_profile so the
+ * existing struct/ABI and the package_config format are untouched).
+ *  - SU_EXT_FLAG_CAPS:   restrict the root shell to the `caps` bitmask (bit N = CAP_N)
+ *  - SU_EXT_FLAG_GROUPS: use `gid` as primary gid and `groups` as supplementary groups
+ *  - SU_EXT_FLAG_SCTX:   use `scontext` for this app instead of su_profile.scontext
+ */
+#define SU_EXT_MAX_GROUPS 32
+#define SU_EXT_FLAG_CAPS (1u << 0)
+#define SU_EXT_FLAG_GROUPS (1u << 1)
+#define SU_EXT_FLAG_SCTX (1u << 2)
+#define SU_EXT_FLAG_MASK (SU_EXT_FLAG_CAPS | SU_EXT_FLAG_GROUPS | SU_EXT_FLAG_SCTX)
+
+struct su_ext_profile
+{
+    uid_t uid;
+    unsigned int flags;
+    unsigned long long caps;
+    unsigned int gid;
+    unsigned int ngroups;
+    unsigned int groups[SU_EXT_MAX_GROUPS];
     char scontext[SUPERCALL_SCONTEXT_LEN];
 };
 
@@ -122,6 +146,15 @@ struct su_profile
 #define SUPERCALL_SU_PROFILE 0x1104
 #define SUPERCALL_SU_GET_ALLOW_SCTX 0x1105
 #define SUPERCALL_SU_SET_ALLOW_SCTX 0x1106
+#define SUPERCALL_SU_SET_EXT_PROFILE 0x1107    // authed only. arg1: struct su_ext_profile __user *
+#define SUPERCALL_SU_REVOKE_EXT_PROFILE 0x1108 // authed only. arg1: uid
+#define SUPERCALL_SU_GET_EXT_PROFILE 0x1109    // authed only. arg1: uid, arg2: struct su_ext_profile __user *
+// called by apd right before it execs the shell: applies (drops to) the extended profile of the app
+// that asked for su. Needs no key because it can only remove privileges from the calling task.
+#define SUPERCALL_SU_APPLY_EXT_PROFILE 0x110a
+// arg1: struct su_ext_profile __user *. Returns the extended profile of the app that su'd into the
+// calling task (0), or -ENOENT. Needs no key: it only reveals the caller's own profile.
+#define SUPERCALL_SU_GET_TASK_EXT_PROFILE 0x110b
 #define SUPERCALL_SU_GET_PATH 0x1110
 #define SUPERCALL_SU_RESET_PATH 0x1111
 #define SUPERCALL_SU_GET_SAFEMODE 0x1112

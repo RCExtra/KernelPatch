@@ -36,6 +36,9 @@ struct task_ext
     bool root;
     bool sel_allow;
     bool priv_sel_allow;
+    /// uid the task had before it was elevated by su (valid when su_orig_valid)
+    bool su_orig_valid;
+    uid_t su_orig_uid;
     // last
     int _magic;
 };
