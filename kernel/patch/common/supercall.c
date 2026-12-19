@@ -427,14 +427,13 @@ static long supercall(int is_authed, long cmd, long arg1, long arg2, long arg3, 
     case SUPERCALL_SU_SET_ALLOW_SCTX:
         return call_su_set_allow_sctx((char *__user)arg1);
     case SUPERCALL_SU_SET_EXT_PROFILE:
-        logkw("ext profile set: uid=%d authed=%d\n", (int)current_uid(), is_authed);
-        if (!is_authed) return -EPERM;
+        if (!is_authed && !is_su_allow_uid(current_uid())) return -EPERM;
         return call_set_ext_profile((struct su_ext_profile * __user) arg1);
     case SUPERCALL_SU_REVOKE_EXT_PROFILE:
-        if (!is_authed) return -EPERM;
+        if (!is_authed && !is_su_allow_uid(current_uid())) return -EPERM;
         return call_revoke_ext_profile((uid_t)arg1);
     case SUPERCALL_SU_GET_EXT_PROFILE:
-        if (!is_authed) return -EPERM;
+        if (!is_authed && !is_su_allow_uid(current_uid())) return -EPERM;
         return call_get_ext_profile((uid_t)arg1, (struct su_ext_profile * __user) arg2);
     case SUPERCALL_SU_APPLY_EXT_PROFILE:
         return call_apply_ext_profile();
